@@ -1,0 +1,505 @@
+"""Typlore V9 modern light desktop application.
+
+The old V5/V7 workbench is retained behind a button in the sidebar.  All
+visible pages use the existing services and database; they never replace the
+core engine with static placeholders.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+from typing import Any, Dict, List, Optional
+
+import ai_student_legacy as legacy
+from ai_student.importers.content_input import ContentIngestor
+from ai_student.importers.multimodal import MultimodalDatasetImporter
+from ai_student.intelligence.mentor import (
+    MentorConfig,
+    MentorService,
+    MentorUnavailable,
+)
+from ai_student.services.planner import LearningPlanner
+from ai_student.services.trajectory import TrajectoryService
+from ai_student.storage.database import TyploreStore
+
+
+BG = "#F5F7FB"
+SIDE = "#FFFFFF"
+CARD = "#FFFFFF"
+TEXT = "#17202A"
+SUB = "#667085"
+ACC = "#2F6BFF"
+ACC_SOFT = "#EAF1FF"
+BORDER = "#E5E9F2"
+MUTED = "#98A2B3"
+OK = "#2E9E6B"
+WARN = "#D28A2B"
+BAD = "#C65B5B"
+FONT = "Microsoft YaHei UI"
+
+
+def _round_rect(canvas: tk.Canvas, x1: int, y1: int, x2: int, y2: int, r: int, **kw: Any) -> int:
+    points = [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, **kw)
+
+
+class V9App:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.store = TyploreStore()
+        self.trajectory = TrajectoryService(self.store)
+        self.planner = LearningPlanner(self.store)
+        self.content = ContentIngestor()
+        self.multimodal = MultimodalDatasetImporter(self.store)
+        self.student_id = "student-local"
+        self._classic_window = None
+        self._build()
+        self.show_page("home")
+        self.refresh()
+
+    def _build(self) -> None:
+        self.root.title("AI学生 V9")
+        self.root.geometry("1380x860")
+        self.root.minsize(1120, 720)
+        self.root.configure(bg=BG)
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("V9.Treeview", background="white", fieldbackground="white",
+                        foreground=TEXT, borderwidth=0, rowheight=30)
+        style.configure("V9.Treeview.Heading", background="#F0F3F8",
+                        foreground=SUB, relief="flat", font=(FONT, 9, "bold"))
+
+        shell = tk.Frame(self.root, bg=BG)
+        shell.pack(fill="both", expand=True)
+
+        sidebar = tk.Frame(shell, bg=SIDE, width=220, highlightbackground=BORDER,
+                           highlightthickness=1)
+        sidebar.pack(side="left", fill="y")
+        sidebar.pack_propagate(False)
+        tk.Label(sidebar, text="AI学生 V9", bg=SIDE, fg=ACC,
+                 font=(FONT, 17, "bold")).pack(anchor="w", padx=22, pady=(26, 4))
+        tk.Label(sidebar, text="让学习成为成长的一部分", bg=SIDE, fg=MUTED,
+                 font=(FONT, 9)).pack(anchor="w", padx=22, pady=(0, 22))
+
+        nav_items = [
+            ("home", "首页", "⌂"),
+            ("mentor", "AI 导师", "✦"),
+            ("plan", "学习计划", "▦"),
+            ("nine", "九字秘法", "✧"),
+            ("knowledge", "知识库", "▤"),
+            ("archive", "成长档案", "◷"),
+            ("report", "学习报告", "▥"),
+            ("settings", "系统设置", "⚙"),
+        ]
+        self.nav_buttons: Dict[str, tk.Button] = {}
+        for key, label, icon in nav_items:
+            button = tk.Button(
+                sidebar, text=f"  {icon}  {label}", command=lambda k=key: self.show_page(k),
+                bg=SIDE, fg=SUB, activebackground=ACC_SOFT, activeforeground=ACC,
+                relief="flat", anchor="w", padx=16, pady=12, font=(FONT, 10),
+                cursor="hand2", bd=0,
+            )
+            button.pack(fill="x")
+            self.nav_buttons[key] = button
+        tk.Button(
+            sidebar, text="经典工作台", command=self.open_classic,
+            bg="#F0F3F8", fg=TEXT, activebackground=ACC_SOFT, relief="flat",
+            padx=16, pady=12, font=(FONT, 9, "bold"), cursor="hand2", bd=0,
+        ).pack(side="bottom", fill="x", padx=14, pady=18)
+        tk.Label(sidebar, text="当前学生：student-local", bg=SIDE, fg=MUTED,
+                 font=(FONT, 8)).pack(side="bottom", anchor="w", padx=20, pady=(0, 2))
+        tk.Label(sidebar, text="本地存储 · SQLite", bg=SIDE, fg=MUTED,
+                 font=(FONT, 8)).pack(side="bottom", anchor="w", padx=20, pady=(0, 12))
+
+        body = tk.Frame(shell, bg=BG)
+        body.pack(side="left", fill="both", expand=True)
+        self.body = body
+        self.page_frames: Dict[str, tk.Frame] = {}
+        for key, _label, _icon in nav_items:
+            frame = tk.Frame(body, bg=BG)
+            self.page_frames[key] = frame
+        self._build_home(self.page_frames["home"])
+        self._build_mentor(self.page_frames["mentor"])
+        self._build_plan(self.page_frames["plan"])
+        self._build_nine(self.page_frames["nine"])
+        self._build_knowledge(self.page_frames["knowledge"])
+        self._build_archive(self.page_frames["archive"])
+        self._build_report(self.page_frames["report"])
+        self._build_settings(self.page_frames["settings"])
+
+    def show_page(self, key: str) -> None:
+        for name, frame in self.page_frames.items():
+            frame.pack_forget()
+            self.nav_buttons[name].configure(bg=SIDE, fg=SUB)
+        self.page_frames[key].pack(fill="both", expand=True, padx=30, pady=24)
+        self.nav_buttons[key].configure(bg=ACC_SOFT, fg=ACC)
+        self.refresh()
+
+    def _card(self, parent: tk.Widget, title: str, value: str, note: str = "") -> tk.Frame:
+        card = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        tk.Label(card, text=title, bg=CARD, fg=SUB, font=(FONT, 9)).pack(
+            anchor="w", padx=16, pady=(14, 2)
+        )
+        tk.Label(card, text=value, bg=CARD, fg=TEXT, font=(FONT, 18, "bold")).pack(
+            anchor="w", padx=16
+        )
+        if note:
+            tk.Label(card, text=note, bg=CARD, fg=MUTED, font=(FONT, 8)).pack(
+                anchor="w", padx=16, pady=(2, 14)
+            )
+        return card
+
+    def _build_home(self, page: tk.Frame) -> None:
+        tk.Label(page, text="早上好，今天准备学习什么？", bg=BG, fg=TEXT,
+                 font=(FONT, 24, "bold")).pack(anchor="w")
+        tk.Label(page, text="让每一天的学习，都成为成长的一部分。", bg=BG, fg=SUB,
+                 font=(FONT, 12)).pack(anchor="w", pady=(4, 18))
+
+        prompt = tk.Frame(page, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        prompt.pack(fill="x")
+        tk.Label(prompt, text="告诉 AI 导师，你今天想学习什么，或者遇到了什么问题……",
+                 bg=CARD, fg=MUTED, font=(FONT, 10)).pack(side="left", padx=16, pady=14)
+        tk.Button(prompt, text="📎", command=self._pick_home_file, bg=CARD, fg=ACC,
+                  relief="flat", font=(FONT, 11), cursor="hand2", bd=0).pack(
+            side="right", padx=(0, 4), pady=10
+        )
+        tk.Button(prompt, text="发送", command=self._home_open_mentor, bg=ACC,
+                  fg="white", relief="flat", padx=16, pady=10, font=(FONT, 10, "bold"),
+                  cursor="hand2", bd=0).pack(side="right", padx=8, pady=10)
+
+        shortcuts = tk.Frame(page, bg=BG)
+        shortcuts.pack(fill="x", pady=(14, 18))
+        for label, key in (("开始学习", "plan"), ("制定计划", "plan"),
+                           ("使用九字秘法", "nine")):
+            tk.Button(shortcuts, text=label, command=lambda k=key: self.show_page(k),
+                      bg=CARD, fg=TEXT, activebackground=ACC_SOFT, relief="flat",
+                      padx=18, pady=12, font=(FONT, 10), cursor="hand2",
+                      highlightbackground=BORDER, highlightthickness=1, bd=0).pack(
+                side="left", padx=(0, 10)
+            )
+
+        cards = tk.Frame(page, bg=BG)
+        cards.pack(fill="x")
+        self.home_cards = {
+            "events": self._card(cards, "今日学习进度", "0", "学习事件"),
+            "goal": self._card(cards, "当前学习目标", "尚未设置", "学生档案"),
+            "recent": self._card(cards, "最近成长记录", "暂无", "成长档案"),
+            "advice": self._card(cards, "AI 导师建议", "生成诊断", "离线规则"),
+        }
+        for card in self.home_cards.values():
+            card.pack(side="left", fill="both", expand=True, padx=(0, 10))
+
+        self.recent_label = tk.Label(page, text="最近学习活动", bg=BG, fg=TEXT,
+                                     font=(FONT, 12, "bold"))
+        self.recent_label.pack(anchor="w", pady=(22, 8))
+        self.recent_text = tk.Text(page, bg=CARD, fg=TEXT, relief="flat",
+                                   font=(FONT, 9), height=7, highlightbackground=BORDER,
+                                   highlightthickness=1)
+        self.recent_text.pack(fill="x")
+        self.recent_text.configure(state="disabled")
+
+    def _build_mentor(self, page: tk.Frame) -> None:
+        header = tk.Frame(page, bg=BG)
+        header.pack(fill="x")
+        tk.Label(header, text="AI 导师", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(
+            side="left"
+        )
+        self.mentor_model = ttk.Combobox(header, values=["离线规则", "外部模型"],
+                                         width=12, state="readonly")
+        self.mentor_model.current(0)
+        self.mentor_model.pack(side="right")
+        self.mentor_text = tk.Text(page, bg=CARD, fg=TEXT, relief="flat",
+                                   font=(FONT, 10), wrap="word", highlightbackground=BORDER,
+                                   highlightthickness=1)
+        self.mentor_text.pack(fill="both", expand=True, pady=(14, 10))
+        self.mentor_text.configure(state="disabled")
+        entry = tk.Frame(page, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        entry.pack(fill="x")
+        self.mentor_input = tk.Entry(entry, bg=CARD, fg=TEXT, relief="flat",
+                                     font=(FONT, 10))
+        self.mentor_input.pack(side="left", fill="x", expand=True, padx=14, pady=12)
+        tk.Button(entry, text="发送", command=self._send_mentor, bg=ACC, fg="white",
+                  relief="flat", padx=18, pady=10, font=(FONT, 10, "bold")).pack(
+            side="right", padx=8
+        )
+
+    def _build_plan(self, page: tk.Frame) -> None:
+        tk.Label(page, text="学习计划", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(
+            anchor="w"
+        )
+        tk.Button(page, text="刷新计划", command=self._refresh_plan, bg=ACC, fg="white",
+                  relief="flat", padx=14, pady=8, font=(FONT, 9, "bold")).pack(
+            anchor="w", pady=(8, 10)
+        )
+        self.plan_text = tk.Text(page, bg=CARD, fg=TEXT, relief="flat",
+                                 font=(FONT, 10), wrap="word", highlightbackground=BORDER,
+                                 highlightthickness=1)
+        self.plan_text.pack(fill="both", expand=True)
+        self.plan_text.configure(state="disabled")
+
+    def _build_nine(self, page: tk.Frame) -> None:
+        tk.Label(page, text="九字秘法", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(
+            anchor="w"
+        )
+        tk.Label(page, text="普攻：删、解、列　　连招：秒、分、合　　大招：推、创、造",
+                 bg=BG, fg=SUB, font=(FONT, 10)).pack(anchor="w", pady=(4, 14))
+        self.nine_cards = []
+        grid = tk.Frame(page, bg=BG)
+        grid.pack(fill="both", expand=True)
+        arts = getattr(legacy, "NINE_ARTS", [])
+        for index, art in enumerate(arts[:9]):
+            row, col = divmod(index, 3)
+            card = tk.Frame(grid, bg=CARD, highlightbackground=BORDER,
+                            highlightthickness=1)
+            card.grid(row=row, column=col, sticky="nsew", padx=6, pady=6)
+            tk.Label(card, text=art.get("ch", ""), bg=CARD, fg=ACC,
+                     font=(FONT, 22, "bold")).pack(anchor="w", padx=16, pady=(14, 0))
+            tk.Label(card, text=art.get("name", ""), bg=CARD, fg=TEXT,
+                     font=(FONT, 11, "bold")).pack(anchor="w", padx=16, pady=(2, 0))
+            tk.Label(card, text=art.get("tip", ""), bg=CARD, fg=SUB,
+                     font=(FONT, 8), wraplength=220, justify="left").pack(
+                anchor="w", padx=16, pady=(4, 14)
+            )
+            self.nine_cards.append(card)
+        for i in range(3):
+            grid.grid_columnconfigure(i, weight=1)
+        for i in range(3):
+            grid.grid_rowconfigure(i, weight=1)
+
+    def _build_knowledge(self, page: tk.Frame) -> None:
+        tk.Label(page, text="知识库", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(
+            anchor="w"
+        )
+        tk.Button(page, text="导入教材 / 课件", command=self._import_content,
+                  bg=ACC, fg="white", relief="flat", padx=14, pady=8,
+                  font=(FONT, 9, "bold")).pack(anchor="w", pady=(8, 10))
+        self.knowledge_tree = ttk.Treeview(page, columns=("id", "name", "subject"),
+                                           show="headings", style="V9.Treeview")
+        for col, label in (("id", "编号"), ("name", "知识点"), ("subject", "学科")):
+            self.knowledge_tree.heading(col, text=label)
+            self.knowledge_tree.column(col, width=180, anchor="w")
+        self.knowledge_tree.pack(fill="both", expand=True)
+
+    def _build_archive(self, page: tk.Frame) -> None:
+        tk.Label(page, text="成长档案", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(
+            anchor="w"
+        )
+        self.archive_tree = ttk.Treeview(page, columns=("time", "type", "subject", "origin"),
+                                         show="headings", style="V9.Treeview")
+        for col, label in (("time", "时间"), ("type", "类型"), ("subject", "学科"),
+                           ("origin", "来源")):
+            self.archive_tree.heading(col, text=label)
+            self.archive_tree.column(col, width=160, anchor="w")
+        self.archive_tree.pack(fill="both", expand=True)
+
+    def _build_report(self, page: tk.Frame) -> None:
+        tk.Label(page, text="学习报告", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(
+            anchor="w"
+        )
+        tk.Button(page, text="生成离线诊断", command=self._generate_report,
+                  bg=ACC, fg="white", relief="flat", padx=14, pady=8,
+                  font=(FONT, 9, "bold")).pack(anchor="w", pady=(8, 10))
+        self.report_text = tk.Text(page, bg=CARD, fg=TEXT, relief="flat",
+                                   font=(FONT, 10), wrap="word", highlightbackground=BORDER,
+                                   highlightthickness=1)
+        self.report_text.pack(fill="both", expand=True)
+        self.report_text.configure(state="disabled")
+
+    def _build_settings(self, page: tk.Frame) -> None:
+        tk.Label(page, text="系统设置", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(
+            anchor="w"
+        )
+        self.settings_vars = {
+            "provider": tk.StringVar(value="remote"),
+            "base_url": tk.StringVar(),
+            "model": tk.StringVar(),
+            "api_key": tk.StringVar(),
+        }
+        fields = tk.Frame(page, bg=BG)
+        fields.pack(fill="x", pady=12)
+        for row, (key, label) in enumerate(
+            (("provider", "Provider"), ("base_url", "Base URL"), ("model", "Model"),
+             ("api_key", "API Key"))
+        ):
+            tk.Label(fields, text=label, bg=BG, fg=SUB, font=(FONT, 9)).grid(
+                row=row, column=0, sticky="w", padx=(0, 8), pady=5
+            )
+            tk.Entry(fields, textvariable=self.settings_vars[key], bg=CARD, fg=TEXT,
+                     relief="flat", show="*" if key == "api_key" else "").grid(
+                row=row, column=1, sticky="ew", pady=5
+            )
+        fields.grid_columnconfigure(1, weight=1)
+        tk.Button(page, text="保存配置", command=self._save_settings, bg=ACC, fg="white",
+                  relief="flat", padx=14, pady=8, font=(FONT, 9, "bold")).pack(anchor="w")
+
+    def refresh(self) -> None:
+        try:
+            summary = self.store.summary()
+            self.home_cards["events"].winfo_children()[1].configure(
+                text=str(summary.get("learning_events", 0))
+            )
+            states = self.store.get_knowledge_states(self.student_id)
+            self.home_cards["recent"].winfo_children()[1].configure(
+                text=str(len(states)) + " 个知识点"
+            )
+            self._refresh_archive()
+            self._refresh_knowledge()
+        except Exception:
+            pass
+
+    def _refresh_plan(self) -> None:
+        try:
+            actions = self.planner.plan(self.student_id)
+            lines = ["今日候选任务", "=" * 32]
+            for action in actions:
+                lines.append(f"• {action['action']}：{action['target']}")
+                lines.append(f"  理由：{action['reason']}")
+            self._set_text(self.plan_text, "\n".join(lines))
+        except Exception as exc:
+            self._set_text(self.plan_text, "计划读取失败：" + str(exc))
+
+    def _send_mentor(self) -> None:
+        prompt = self.mentor_input.get().strip()
+        if not prompt:
+            return
+        self._append_mentor("学生：\n" + prompt + "\n")
+        self.mentor_input.delete(0, "end")
+        self._append_mentor("AI 导师：正在生成诊断……\n")
+        threading.Thread(target=self._mentor_worker, daemon=True).start()
+
+    def _mentor_worker(self) -> None:
+        try:
+            if self.mentor_model.get() == "外部模型":
+                config = MentorConfig(
+                    provider=self.settings_vars["provider"].get(),
+                    base_url=self.settings_vars["base_url"].get(),
+                    model=self.settings_vars["model"].get(),
+                    api_key=self.settings_vars["api_key"].get(),
+                )
+                result = MentorService(self.store).diagnose(self.student_id, config)
+            else:
+                result = MentorService(self.store).offline_diagnose(self.student_id)
+            self.root.after(0, lambda: self._append_mentor(result.markdown + "\n"))
+        except MentorUnavailable as exc:
+            self.root.after(0, lambda: self._append_mentor(
+                "模型不可用：" + str(exc) + "\n已回退到离线规则。\n"
+            ))
+            result = MentorService(self.store).offline_diagnose(self.student_id)
+            self.root.after(0, lambda: self._append_mentor(result.markdown + "\n"))
+        except Exception as exc:
+            self.root.after(0, lambda: self._append_mentor("诊断失败：" + str(exc) + "\n"))
+
+    def _append_mentor(self, text: str) -> None:
+        self.mentor_text.configure(state="normal")
+        self.mentor_text.insert("end", text)
+        self.mentor_text.see("end")
+        self.mentor_text.configure(state="disabled")
+
+    def _home_open_mentor(self) -> None:
+        self.show_page("mentor")
+
+    def _pick_home_file(self) -> None:
+        self._import_content()
+
+    def _import_content(self) -> None:
+        paths = filedialog.askopenfilenames(
+            title="导入学习资料",
+            filetypes=[("学习资料", "*.txt *.md *.json *.jsonl *.csv *.docx *.pptx *.pdf"),
+                       ("多媒体", "*.mp4 *.mov *.mkv *.mp3 *.wav *.png *.jpg"),
+                       ("所有文件", "*.*")],
+        )
+        if not paths:
+            return
+        documents = self.content.inspect_many([Path(path) for path in paths])
+        messagebox.showinfo(
+            "V9 导入结果",
+            "已解析 %d 个文件。\n" % len(documents)
+            + "文本文件会进入知识库；多模态文件会登记模态，等待解析器。",
+            parent=self.root,
+        )
+        self.refresh()
+
+    def _refresh_knowledge(self) -> None:
+        for item in self.knowledge_tree.get_children():
+            self.knowledge_tree.delete(item)
+        for point in self.store.list_knowledge_points():
+            self.knowledge_tree.insert(
+                "", "end",
+                values=(point["knowledge_id"], point["name"], point["subject"]),
+            )
+
+    def _refresh_archive(self) -> None:
+        for item in self.archive_tree.get_children():
+            self.archive_tree.delete(item)
+        for event in self.store.query_events(self.student_id, limit=120):
+            self.archive_tree.insert(
+                "", "end",
+                values=(event.timestamp, event.event_type, event.subject,
+                        event.data_origin),
+            )
+
+    def _generate_report(self) -> None:
+        try:
+            result = MentorService(self.store).offline_diagnose(self.student_id)
+            self._set_text(self.report_text, result.markdown)
+        except Exception as exc:
+            self._set_text(self.report_text, "报告生成失败：" + str(exc))
+
+    def _save_settings(self) -> None:
+        self.store.set_setting(
+            "llm_provider",
+            {key: value.get() for key, value in self.settings_vars.items()},
+        )
+        messagebox.showinfo("V9", "模型配置已保存。", parent=self.root)
+
+    @staticmethod
+    def _set_text(widget: tk.Text, value: str) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", value)
+        widget.configure(state="disabled")
+
+    def open_classic(self) -> None:
+        if self._classic_window is not None and self._classic_window.winfo_exists():
+            self._classic_window.deiconify()
+            self._classic_window.lift()
+            return
+        top = tk.Toplevel(self.root)
+        top.title("AI学生 · 经典工作台")
+        top.geometry("1600x980")
+        top.configure(bg=legacy.BG)
+        try:
+            legacy.App(top)
+        except Exception as exc:
+            messagebox.showerror("经典工作台", str(exc), parent=self.root)
+            top.destroy()
+            return
+        self._classic_window = top
+
+    def close(self) -> None:
+        try:
+            self.store.close()
+        finally:
+            self.root.destroy()
