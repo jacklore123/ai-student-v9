@@ -8189,19 +8189,19 @@ class V9App:
         shell = tk.Frame(self.root, bg=BG)
         shell.pack(fill="both", expand=True)
 
-        sidebar = tk.Frame(shell, bg=SIDE, width=220, highlightbackground=BORDER,
+        sidebar = tk.Frame(shell, bg=SIDE, width=236, highlightbackground=BORDER,
                            highlightthickness=1)
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
         brand = tk.Frame(sidebar, bg=SIDE)
-        brand.pack(anchor="w", fill="x", padx=20, pady=(24, 22))
+        brand.pack(anchor="w", fill="x", padx=(14, 8), pady=(24, 22))
         logo_path = _asset_path("typlore_logo_64.png")
         self._brand_logo = None
         try:
             from PIL import Image, ImageTk
 
             image = Image.open(logo_path).convert("RGBA").resize(
-                (64, 64), Image.Resampling.LANCZOS
+                (56, 56), Image.Resampling.LANCZOS
             )
             self._brand_logo = ImageTk.PhotoImage(image)
             tk.Label(brand, image=self._brand_logo, bg=SIDE).pack(side="left")
@@ -8209,9 +8209,9 @@ class V9App:
             tk.Label(brand, text="△", bg=SIDE, fg=ACC,
                      font=(FONT, 34, "bold")).pack(side="left")
         brand_text = tk.Frame(brand, bg=SIDE)
-        brand_text.pack(side="left", padx=(10, 0))
+        brand_text.pack(side="left", padx=(8, 0))
         tk.Label(brand_text, text="Typlore", bg=SIDE, fg=TEXT,
-                 font=(FONT, 12, "bold"), anchor="w").pack(anchor="w")
+                 font=(FONT, 11, "bold"), anchor="w").pack(anchor="w")
         tk.Label(brand_text, text="探普龙", bg=SIDE, fg=SUB,
                  font=(FONT, 9), anchor="w").pack(anchor="w", pady=(1, 0))
 
