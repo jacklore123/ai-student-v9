@@ -8208,6 +8208,12 @@ class V9App:
         except Exception:
             tk.Label(brand, text="△", bg=SIDE, fg=ACC,
                      font=(FONT, 34, "bold")).pack(side="left")
+        brand_text = tk.Frame(brand, bg=SIDE)
+        brand_text.pack(side="left", padx=(10, 0))
+        tk.Label(brand_text, text="Typlore", bg=SIDE, fg=TEXT,
+                 font=(FONT, 12, "bold"), anchor="w").pack(anchor="w")
+        tk.Label(brand_text, text="探普龙", bg=SIDE, fg=SUB,
+                 font=(FONT, 9), anchor="w").pack(anchor="w", pady=(1, 0))
 
         nav_items = [
             ("home", "首页", "⌂"),
