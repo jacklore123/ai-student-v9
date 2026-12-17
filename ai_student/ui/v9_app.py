@@ -22,6 +22,7 @@ from ai_student.intelligence.mentor import (
     MentorConfig,
     MentorService,
     MentorUnavailable,
+    default_transport,
 )
 from ai_student.services.planner import LearningPlanner
 from ai_student.services.trajectory import TrajectoryService
@@ -211,13 +212,21 @@ class V9App:
 
         prompt = tk.Frame(page, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         prompt.pack(fill="x")
-        tk.Label(prompt, text="告诉 AI 导师，你今天想学习什么，或者遇到了什么问题……",
-                 bg=CARD, fg=MUTED, font=(FONT, 10)).pack(side="left", padx=16, pady=14)
+        self._home_placeholder = "告诉 AI 导师，你今天想学习什么，或者遇到了什么问题……"
+        self.home_input = tk.Entry(
+            prompt, bg=CARD, fg=MUTED, relief="flat", font=(FONT, 10),
+            insertbackground=TEXT,
+        )
+        self.home_input.pack(side="left", fill="x", expand=True, padx=16, pady=12)
+        self.home_input.insert(0, self._home_placeholder)
+        self.home_input.bind("<FocusIn>", self._home_focus_in)
+        self.home_input.bind("<FocusOut>", self._home_focus_out)
+        self.home_input.bind("<Return>", lambda _event: self._send_home())
         tk.Button(prompt, text="📎", command=self._pick_home_file, bg=CARD, fg=ACC,
                   relief="flat", font=(FONT, 11), cursor="hand2", bd=0).pack(
             side="right", padx=(0, 4), pady=10
         )
-        tk.Button(prompt, text="发送", command=self._home_open_mentor, bg=ACC,
+        tk.Button(prompt, text="发送", command=self._send_home, bg=ACC,
                   fg="white", relief="flat", padx=16, pady=10, font=(FONT, 10, "bold"),
                   cursor="hand2", bd=0).pack(side="right", padx=8, pady=10)
 
@@ -272,6 +281,7 @@ class V9App:
         self.mentor_input = tk.Entry(entry, bg=CARD, fg=TEXT, relief="flat",
                                      font=(FONT, 10))
         self.mentor_input.pack(side="left", fill="x", expand=True, padx=14, pady=12)
+        self.mentor_input.bind("<Return>", lambda _event: self._send_mentor())
         tk.Button(entry, text="发送", command=self._send_mentor, bg=ACC, fg="white",
                   relief="flat", padx=18, pady=10, font=(FONT, 10, "bold")).pack(
             side="right", padx=8
@@ -369,6 +379,11 @@ class V9App:
             "model": tk.StringVar(),
             "api_key": tk.StringVar(),
         }
+        saved = self.store.get_setting("llm_provider", {})
+        if isinstance(saved, dict):
+            for key in self.settings_vars:
+                if saved.get(key):
+                    self.settings_vars[key].set(str(saved[key]))
         fields = tk.Frame(page, bg=BG)
         fields.pack(fill="x", pady=12)
         for row, (key, label) in enumerate(
@@ -383,8 +398,20 @@ class V9App:
                 row=row, column=1, sticky="ew", pady=5
             )
         fields.grid_columnconfigure(1, weight=1)
-        tk.Button(page, text="保存配置", command=self._save_settings, bg=ACC, fg="white",
-                  relief="flat", padx=14, pady=8, font=(FONT, 9, "bold")).pack(anchor="w")
+        tk.Label(
+            page,
+            text="DeepSeek 示例：Provider 填 deepseek，Base URL 填 https://api.deepseek.com，Model 填 deepseek-chat，然后粘贴 API Key。",
+            bg=BG, fg=SUB, font=(FONT, 9), justify="left", wraplength=760,
+        ).pack(anchor="w", pady=(4, 10))
+        actions = tk.Frame(page, bg=BG)
+        actions.pack(anchor="w")
+        tk.Button(actions, text="一键填入 DeepSeek", command=self._apply_deepseek_preset,
+                  bg=ACC_SOFT, fg=ACC, relief="flat", padx=14, pady=8,
+                  font=(FONT, 9, "bold")).pack(side="left", padx=(0, 8))
+        tk.Button(actions, text="保存配置", command=self._save_settings, bg=ACC, fg="white",
+                  relief="flat", padx=14, pady=8, font=(FONT, 9, "bold")).pack(
+            side="left"
+        )
 
     def refresh(self) -> None:
         try:
@@ -418,10 +445,24 @@ class V9App:
             return
         self._append_mentor("学生：\n" + prompt + "\n")
         self.mentor_input.delete(0, "end")
-        self._append_mentor("AI 导师：正在生成诊断……\n")
-        threading.Thread(target=self._mentor_worker, daemon=True).start()
+        self._append_mentor("AI 导师：正在思考……\n")
+        threading.Thread(
+            target=self._mentor_worker, args=(prompt,), daemon=True
+        ).start()
 
-    def _mentor_worker(self) -> None:
+    def _offline_answer(self, prompt: str) -> str:
+        actions = self.planner.plan(self.student_id)
+        suggestions = "；".join(
+            action["action"] + "：" + action["target"] for action in actions[:3]
+        ) or "先记录一次学习，再生成建议"
+        return (
+            "当前是离线规则模式，未调用外部大模型。\n"
+            + "你的问题：" + prompt + "\n"
+            + "根据当前学生状态，建议优先尝试：" + suggestions + "\n"
+            + "如果要使用 DeepSeek，请进入左侧“系统设置”，点击“一键填入 DeepSeek”，粘贴 API Key 并保存，再在 AI 导师右上角选择“外部模型”。"
+        )
+
+    def _mentor_worker(self, prompt: str) -> None:
         try:
             if self.mentor_model.get() == "外部模型":
                 config = MentorConfig(
@@ -430,16 +471,38 @@ class V9App:
                     model=self.settings_vars["model"].get(),
                     api_key=self.settings_vars["api_key"].get(),
                 )
-                result = MentorService(self.store).diagnose(self.student_id, config)
+                config.validate()
+                state = self.store.get_current_state(self.student_id)
+                context = (
+                    "当前学生状态：" + json.dumps(state.state, ensure_ascii=False)[:4000]
+                    if state is not None else "当前尚无学生状态，请用中文给出可执行的学习建议。"
+                )
+                messages = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是 Typlore AI学生的导师。基于学生真实记录回答，"
+                            "区分 real/simulated/inferred/self_reported；不要编造数据。"
+                            "用简洁中文给出下一步行动。\n" + context
+                        ),
+                    },
+                    {"role": "user", "content": prompt},
+                ]
+                answer = default_transport(config, messages)
             else:
-                result = MentorService(self.store).offline_diagnose(self.student_id)
-            self.root.after(0, lambda: self._append_mentor(result.markdown + "\n"))
+                answer = self._offline_answer(prompt)
+            self.root.after(
+                0, lambda text=answer: self._append_mentor("AI 导师：\n" + text + "\n\n")
+            )
         except MentorUnavailable as exc:
-            self.root.after(0, lambda: self._append_mentor(
-                "模型不可用：" + str(exc) + "\n已回退到离线规则。\n"
-            ))
-            result = MentorService(self.store).offline_diagnose(self.student_id)
-            self.root.after(0, lambda: self._append_mentor(result.markdown + "\n"))
+            fallback = self._offline_answer(prompt)
+            self.root.after(
+                0,
+                lambda message=str(exc), text=fallback: self._append_mentor(
+                    "模型不可用：" + message + "\n已回退到离线规则。\n"
+                    + "AI 导师：\n" + text + "\n\n"
+                ),
+            )
         except Exception as exc:
             self.root.after(0, lambda: self._append_mentor("诊断失败：" + str(exc) + "\n"))
 
@@ -451,6 +514,27 @@ class V9App:
 
     def _home_open_mentor(self) -> None:
         self.show_page("mentor")
+
+    def _home_focus_in(self, _event: Any = None) -> None:
+        if self.home_input.get() == self._home_placeholder:
+            self.home_input.delete(0, "end")
+            self.home_input.configure(fg=TEXT)
+
+    def _home_focus_out(self, _event: Any = None) -> None:
+        if not self.home_input.get().strip():
+            self.home_input.insert(0, self._home_placeholder)
+            self.home_input.configure(fg=MUTED)
+
+    def _send_home(self) -> None:
+        value = self.home_input.get().strip()
+        if not value or value == self._home_placeholder:
+            return
+        self.home_input.delete(0, "end")
+        self.home_input.insert(0, self._home_placeholder)
+        self.home_input.configure(fg=MUTED)
+        self.show_page("mentor")
+        self.mentor_input.insert(0, value)
+        self._send_mentor()
 
     def _pick_home_file(self) -> None:
         self._import_content()
@@ -504,7 +588,23 @@ class V9App:
             "llm_provider",
             {key: value.get() for key, value in self.settings_vars.items()},
         )
-        messagebox.showinfo("V9", "模型配置已保存。", parent=self.root)
+        if self.settings_vars["api_key"].get().strip():
+            self.mentor_model.set("外部模型")
+        messagebox.showinfo(
+            "V9",
+            "模型配置已保存到本地数据库。\n请在“AI 导师”右上角选择“外部模型”。",
+            parent=self.root,
+        )
+
+    def _apply_deepseek_preset(self) -> None:
+        self.settings_vars["provider"].set("deepseek")
+        self.settings_vars["base_url"].set("https://api.deepseek.com")
+        self.settings_vars["model"].set("deepseek-chat")
+        messagebox.showinfo(
+            "DeepSeek 配置",
+            "已填入 DeepSeek 地址和模型。请把 DeepSeek API Key 粘贴到 API Key 输入框，然后点击“保存配置”。",
+            parent=self.root,
+        )
 
     @staticmethod
     def _set_text(widget: tk.Text, value: str) -> None:
