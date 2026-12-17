@@ -121,17 +121,19 @@ class V9App:
             from PIL import Image, ImageTk
 
             image = Image.open(logo_path).convert("RGBA").resize(
-                (40, 40), Image.Resampling.LANCZOS
+                (28, 28), Image.Resampling.LANCZOS
             )
             self._brand_logo = ImageTk.PhotoImage(image)
             tk.Label(brand, image=self._brand_logo, bg=SIDE).pack(side="left")
         except Exception:
             tk.Label(brand, text="△", bg=SIDE, fg=ACC,
-                     font=(FONT, 20, "bold")).pack(side="left", padx=(3, 5))
-        tk.Label(brand, text="AI学生 V9", bg=SIDE, fg=TEXT,
-                 font=(FONT, 16, "bold")).pack(side="left", padx=(7, 0))
-        tk.Label(sidebar, text="让学习成为成长的一部分", bg=SIDE, fg=MUTED,
-                 font=(FONT, 9)).pack(anchor="w", padx=22, pady=(0, 22))
+                     font=(FONT, 16, "bold")).pack(side="left", padx=(3, 5))
+        tk.Label(brand, text="Typlore（探普龙）", bg=SIDE, fg=TEXT,
+                 font=(FONT, 10, "bold")).pack(side="left", padx=(6, 0))
+        tk.Label(sidebar, text="AI学生 V9 · 让学习成为成长的一部分", bg=SIDE,
+                 fg=MUTED, font=(FONT, 7), wraplength=184, justify="left").pack(
+            anchor="w", padx=22, pady=(2, 22)
+        )
 
         nav_items = [
             ("home", "首页", "⌂"),
