@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 
 
@@ -30,6 +31,16 @@ def build() -> Path:
     schema = (ROOT / "ai_student" / "storage" / "schema.sql").read_text(
         encoding="utf-8"
     )
+    asset_files = [
+        ROOT / "assets" / "typlore_logo.png",
+        ROOT / "assets" / "typlore_logo_64.png",
+        ROOT / "assets" / "typlore_logo.ico",
+    ]
+    assets = {
+        path.name: base64.b64encode(path.read_bytes()).decode("ascii")
+        for path in asset_files
+        if path.is_file()
+    }
 
     lines = [
         "#!/usr/bin/env python3",
@@ -52,7 +63,10 @@ def build() -> Path:
             "",
             "_SCHEMA = " + repr(schema),
             "",
+            "_ASSETS = " + repr(assets),
+            "",
             "import hashlib as _hashlib",
+            "import base64 as _base64",
             "import os as _os",
             "import runpy as _runpy",
             "import sys as _sys",
@@ -87,6 +101,10 @@ def build() -> Path:
             "        target = base / name",
             "        target.parent.mkdir(parents=True, exist_ok=True)",
             "        target.write_text(content, encoding='utf-8')",
+            "    asset_dir = base / 'assets'",
+            "    asset_dir.mkdir(parents=True, exist_ok=True)",
+            "    for name, payload in _ASSETS.items():",
+            "        (asset_dir / name).write_bytes(_base64.b64decode(payload))",
             "    (base / 'ai_student' / 'storage' / 'schema.sql').write_text(",
             "        _SCHEMA, encoding='utf-8'",
             "    )",

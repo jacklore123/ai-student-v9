@@ -8,6 +8,7 @@ core engine with static placeholders.
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -40,6 +41,14 @@ OK = "#2E9E6B"
 WARN = "#D28A2B"
 BAD = "#C65B5B"
 FONT = "Microsoft YaHei UI"
+
+
+def _asset_path(name: str) -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        root = Path(getattr(sys, "_MEIPASS"))
+    else:
+        root = Path(__file__).resolve().parents[2]
+    return root / "assets" / name
 
 
 def _round_rect(canvas: tk.Canvas, x1: int, y1: int, x2: int, y2: int, r: int, **kw: Any) -> int:
@@ -80,6 +89,12 @@ class V9App:
         self.root.minsize(1120, 720)
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        icon_path = _asset_path("typlore_logo.ico")
+        if icon_path.is_file():
+            try:
+                self.root.iconbitmap(default=str(icon_path))
+            except Exception:
+                pass
 
         style = ttk.Style(self.root)
         try:
@@ -98,8 +113,23 @@ class V9App:
                            highlightthickness=1)
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
-        tk.Label(sidebar, text="AI学生 V9", bg=SIDE, fg=ACC,
-                 font=(FONT, 17, "bold")).pack(anchor="w", padx=22, pady=(26, 4))
+        brand = tk.Frame(sidebar, bg=SIDE)
+        brand.pack(anchor="w", fill="x", padx=18, pady=(22, 4))
+        logo_path = _asset_path("typlore_logo_64.png")
+        self._brand_logo = None
+        try:
+            from PIL import Image, ImageTk
+
+            image = Image.open(logo_path).convert("RGBA").resize(
+                (40, 40), Image.Resampling.LANCZOS
+            )
+            self._brand_logo = ImageTk.PhotoImage(image)
+            tk.Label(brand, image=self._brand_logo, bg=SIDE).pack(side="left")
+        except Exception:
+            tk.Label(brand, text="△", bg=SIDE, fg=ACC,
+                     font=(FONT, 20, "bold")).pack(side="left", padx=(3, 5))
+        tk.Label(brand, text="AI学生 V9", bg=SIDE, fg=TEXT,
+                 font=(FONT, 16, "bold")).pack(side="left", padx=(7, 0))
         tk.Label(sidebar, text="让学习成为成长的一部分", bg=SIDE, fg=MUTED,
                  font=(FONT, 9)).pack(anchor="w", padx=22, pady=(0, 22))
 
