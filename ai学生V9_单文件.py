@@ -8194,26 +8194,20 @@ class V9App:
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
         brand = tk.Frame(sidebar, bg=SIDE)
-        brand.pack(anchor="w", fill="x", padx=18, pady=(22, 4))
+        brand.pack(anchor="w", fill="x", padx=20, pady=(24, 22))
         logo_path = _asset_path("typlore_logo_64.png")
         self._brand_logo = None
         try:
             from PIL import Image, ImageTk
 
             image = Image.open(logo_path).convert("RGBA").resize(
-                (28, 28), Image.Resampling.LANCZOS
+                (64, 64), Image.Resampling.LANCZOS
             )
             self._brand_logo = ImageTk.PhotoImage(image)
             tk.Label(brand, image=self._brand_logo, bg=SIDE).pack(side="left")
         except Exception:
             tk.Label(brand, text="△", bg=SIDE, fg=ACC,
-                     font=(FONT, 16, "bold")).pack(side="left", padx=(3, 5))
-        tk.Label(brand, text="Typlore（探普龙）", bg=SIDE, fg=TEXT,
-                 font=(FONT, 10, "bold")).pack(side="left", padx=(6, 0))
-        tk.Label(sidebar, text="AI学生 V9 · 让学习成为成长的一部分", bg=SIDE,
-                 fg=MUTED, font=(FONT, 7), wraplength=184, justify="left").pack(
-            anchor="w", padx=22, pady=(2, 22)
-        )
+                     font=(FONT, 34, "bold")).pack(side="left")
 
         nav_items = [
             ("home", "首页", "⌂"),
