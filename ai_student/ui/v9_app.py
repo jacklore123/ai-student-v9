@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 import ai_student_legacy as legacy
 from ai_student.importers.content_input import ContentIngestor
 from ai_student.importers.multimodal import MultimodalDatasetImporter
+from ai_student.integration.legacy_bridge import LegacyV6Bridge
 from ai_student.intelligence.mentor import (
     MentorConfig,
     MentorService,
@@ -80,6 +81,11 @@ class V9App:
         self.multimodal = MultimodalDatasetImporter(self.store)
         self.student_id = "student-local"
         self._classic_window = None
+        self.classic_engine = legacy.AIStudentEngine()
+        self._classic_bridge = LegacyV6Bridge(
+            self.store, student_id=self.student_id, display_name="AI学生"
+        )
+        self._student_busy = False
         self._build()
         self.show_page("home")
         self.refresh()
@@ -139,6 +145,7 @@ class V9App:
         nav_items = [
             ("home", "首页", "⌂"),
             ("mentor", "AI 导师", "✦"),
+            ("student", "AI 学生", "◉"),
             ("plan", "学习计划", "▦"),
             ("nine", "九字秘法", "✧"),
             ("knowledge", "知识库", "▤"),
@@ -156,11 +163,6 @@ class V9App:
             )
             button.pack(fill="x")
             self.nav_buttons[key] = button
-        tk.Button(
-            sidebar, text="经典工作台", command=self.open_classic,
-            bg="#F0F3F8", fg=TEXT, activebackground=ACC_SOFT, relief="flat",
-            padx=16, pady=12, font=(FONT, 9, "bold"), cursor="hand2", bd=0,
-        ).pack(side="bottom", fill="x", padx=14, pady=18)
         tk.Label(sidebar, text="当前学生：student-local", bg=SIDE, fg=MUTED,
                  font=(FONT, 8)).pack(side="bottom", anchor="w", padx=20, pady=(0, 2))
         tk.Label(sidebar, text="本地存储 · SQLite", bg=SIDE, fg=MUTED,
@@ -175,6 +177,7 @@ class V9App:
             self.page_frames[key] = frame
         self._build_home(self.page_frames["home"])
         self._build_mentor(self.page_frames["mentor"])
+        self._build_student(self.page_frames["student"])
         self._build_plan(self.page_frames["plan"])
         self._build_nine(self.page_frames["nine"])
         self._build_knowledge(self.page_frames["knowledge"])
@@ -301,6 +304,79 @@ class V9App:
         self.plan_text.pack(fill="both", expand=True)
         self.plan_text.configure(state="disabled")
 
+    def _build_student(self, page: tk.Frame) -> None:
+        header = tk.Frame(page, bg=BG)
+        header.pack(fill="x")
+        tk.Label(header, text="AI 学生", bg=BG, fg=TEXT,
+                 font=(FONT, 20, "bold")).pack(side="left")
+        tk.Button(
+            header, text="刷新状态", command=self._refresh_student,
+            bg=ACC, fg="white", relief="flat", padx=14, pady=8,
+            font=(FONT, 9, "bold"), cursor="hand2",
+        ).pack(side="right")
+        tk.Label(
+            page,
+            text="从一个空白学生开始，记录知识、认知、学习状态与长期记忆。",
+            bg=BG, fg=SUB, font=(FONT, 10),
+        ).pack(anchor="w", pady=(4, 14))
+        cards = tk.Frame(page, bg=BG)
+        cards.pack(fill="x")
+        self.student_cards = {
+            "goal": self._card(cards, "学习目标", "尚未设置", "当前目标"),
+            "knowledge": self._card(cards, "知识状态", "0", "已记录知识点"),
+            "cognitive": self._card(cards, "认知状态", "待观察", "注意力 / 疲劳 / 动机 / 困惑"),
+            "memory": self._card(cards, "学习记忆", "0", "已知堵点"),
+        }
+        for card in self.student_cards.values():
+            card.pack(side="left", fill="both", expand=True, padx=(0, 10))
+
+        progress_card = tk.Frame(
+            page, bg=CARD, highlightbackground=BORDER, highlightthickness=1
+        )
+        progress_card.pack(fill="x", pady=(14, 0))
+        top = tk.Frame(progress_card, bg=CARD)
+        top.pack(fill="x", padx=16, pady=(12, 6))
+        tk.Label(top, text="4380 天成长进度", bg=CARD, fg=TEXT,
+                 font=(FONT, 10, "bold")).pack(side="left")
+        self.progress_text = tk.Label(top, text="0 / 4380 天", bg=CARD, fg=SUB,
+                                      font=(FONT, 9))
+        self.progress_text.pack(side="right")
+        self.student_progress = ttk.Progressbar(
+            progress_card, maximum=4380, mode="determinate", length=500
+        )
+        self.student_progress.pack(fill="x", padx=16, pady=(0, 8))
+        self.timeline_text = tk.Label(
+            progress_card, text="正在读取双时间轴……", bg=CARD, fg=SUB,
+            font=(FONT, 9), justify="left", anchor="w",
+        )
+        self.timeline_text.pack(fill="x", padx=16, pady=(0, 12))
+
+        controls = tk.Frame(page, bg=BG)
+        controls.pack(fill="x", pady=(10, 0))
+        for text, command in (
+            ("继续学习 30 天", lambda: self._run_classic_simulation(30)),
+            ("跑完 4380 天", lambda: self._run_classic_simulation(4380)),
+            ("生成 4380 天数据集", self._generate_4380_dataset),
+            ("同步到 V9 数据库", self._sync_classic_to_v9),
+            ("打开高级经典工作台", self.open_classic),
+        ):
+            tk.Button(
+                controls, text=text, command=command, bg=ACC_SOFT, fg=ACC,
+                activebackground=ACC, activeforeground="white", relief="flat",
+                padx=12, pady=8, font=(FONT, 8, "bold"), cursor="hand2",
+            ).pack(side="left", padx=(0, 7))
+        self.student_action_status = tk.Label(
+            page, text="", bg=BG, fg=SUB, font=(FONT, 8), anchor="w"
+        )
+        self.student_action_status.pack(fill="x", pady=(5, 0))
+
+        self.student_summary = tk.Text(
+            page, bg=CARD, fg=TEXT, relief="flat", font=(FONT, 10),
+            wrap="word", highlightbackground=BORDER, highlightthickness=1,
+        )
+        self.student_summary.pack(fill="both", expand=True, pady=(10, 0))
+        self.student_summary.configure(state="disabled")
+
     def _build_nine(self, page: tk.Frame) -> None:
         tk.Label(page, text="九字秘法", bg=BG, fg=TEXT, font=(FONT, 20, "bold")).pack(
             anchor="w"
@@ -425,8 +501,182 @@ class V9App:
             )
             self._refresh_archive()
             self._refresh_knowledge()
+            self._refresh_student()
         except Exception:
             pass
+
+    @staticmethod
+    def _card_value(card: tk.Frame, value: str) -> None:
+        children = card.winfo_children()
+        if len(children) >= 2:
+            children[1].configure(text=value)
+
+    def _refresh_student(self) -> None:
+        try:
+            self._refresh_classic_progress()
+            current = self.store.get_current_state(self.student_id)
+            states = self.store.get_knowledge_states(self.student_id)
+            events = self.store.query_events(self.student_id, limit=8)
+            if current is None:
+                self._card_value(self.student_cards["goal"], "尚未建立")
+                self._card_value(self.student_cards["knowledge"], "0")
+                self._card_value(self.student_cards["cognitive"], "待观察")
+                self._card_value(self.student_cards["memory"], "0")
+                summary = (
+                    "AI 学生当前还没有状态快照。\n\n"
+                    "请先在首页开始学习、记录一次学习，或在经典工作台运行学习活动。"
+                )
+                self._set_text(self.student_summary, summary)
+                return
+            state = current.state or {}
+            goal = state.get("current_goal") or "尚未设置"
+            cognitive = state.get("cognitive_state") or {}
+            memory = state.get("memory_state") or {}
+            blockers = memory.get("known_blockers") or []
+            self._card_value(self.student_cards["goal"], str(goal)[:18])
+            self._card_value(self.student_cards["knowledge"], str(len(states)))
+            if cognitive:
+                self._card_value(
+                    self.student_cards["cognitive"],
+                    "专注 %d%%" % round(float(cognitive.get("attention", 0)) * 100),
+                )
+            else:
+                self._card_value(self.student_cards["cognitive"], "待观察")
+            self._card_value(self.student_cards["memory"], str(len(blockers)))
+            lines = [
+                "学生编号：" + self.student_id,
+                "当前状态版本：" + str(current.state_version),
+                "更新时间：" + str(current.updated_at),
+                "数据来源：" + str(current.data_origin),
+                "学习目标：" + str(goal),
+                "",
+                "认知状态",
+                json.dumps(cognitive, ensure_ascii=False, indent=2),
+                "",
+                "学习状态",
+                json.dumps(state.get("learning_state") or {}, ensure_ascii=False, indent=2),
+                "",
+                "长期记忆与已知堵点",
+                json.dumps(memory, ensure_ascii=False, indent=2)[:3000],
+                "",
+                "最近学习事件",
+            ]
+            for event in events:
+                lines.append(
+                    f"• {event.timestamp}  {event.subject}  {event.event_type}  "
+                    f"[{event.data_origin}]"
+                )
+            self._set_text(self.student_summary, "\n".join(lines))
+        except Exception as exc:
+            self._set_text(self.student_summary, "AI 学生状态读取失败：" + str(exc))
+
+    def _refresh_classic_progress(self) -> None:
+        engine = self.classic_engine
+        day = max(0, min(4380, int(engine.real_day)))
+        self.student_progress.configure(value=day)
+        self.progress_text.configure(text=f"{day} / 4380 天")
+        try:
+            equiv, gap, score, ideal = engine.dual_timeline()
+            rating = engine.level_rating()
+            direction = "领先" if gap > 0 else "落后" if gap < 0 else "持平"
+            self.timeline_text.configure(
+                text=(
+                    f"现实成长分 {score:.2f}/5 · 同龄榜样 {ideal:.2f}/5 · "
+                    f"等效榜样 {legacy.age_str(equiv)} · {direction} {abs(int(gap))} 天 · "
+                    f"{rating.get('level_realm_emoji', '')}{rating.get('level_realm_name', '')}"
+                    f" · 榜位 {rating.get('rank', 0)}/100"
+                )
+            )
+        except Exception as exc:
+            self.timeline_text.configure(text="双时间轴读取失败：" + str(exc))
+
+    def _run_classic_simulation(self, days: int) -> None:
+        if self._student_busy:
+            return
+        self._student_busy = True
+        self.student_action_status.configure(text=f"正在模拟学习 {days} 天……")
+
+        def work() -> None:
+            try:
+                done = self.classic_engine.simulate_days(int(days), chunk=80)
+                self.root.after(
+                    0,
+                    lambda: self._finish_classic_simulation(
+                        f"已完成 {done} 天模拟学习。"
+                    ),
+                )
+            except Exception as exc:
+                self.root.after(
+                    0,
+                    lambda message=str(exc): self._finish_classic_simulation(
+                        "模拟失败：" + message
+                    ),
+                )
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_classic_simulation(self, message: str) -> None:
+        self._student_busy = False
+        self.student_action_status.configure(text=message)
+        self._refresh_classic_progress()
+        self._refresh_student()
+
+    def _sync_classic_to_v9(self) -> None:
+        if self._student_busy:
+            return
+        self._student_busy = True
+        self.student_action_status.configure(text="正在同步经典成长数据到 V9 数据库……")
+
+        def work() -> None:
+            try:
+                stats = self._classic_bridge.sync_engine(
+                    self.classic_engine, take_snapshot=True
+                )
+                message = (
+                    "同步完成：新增事件 %d，评估 %d，技能更新 %d。"
+                    % (
+                        stats.get("new_events", 0),
+                        stats.get("new_assessments", 0),
+                        stats.get("updated_skills", 0),
+                    )
+                )
+            except Exception as exc:
+                message = "同步失败：" + str(exc)
+            self.root.after(0, lambda: self._finish_classic_simulation(message))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _generate_4380_dataset(self) -> None:
+        if self._student_busy:
+            return
+        folder = filedialog.askdirectory(title="选择 4380 天数据集保存目录")
+        if not folder:
+            return
+        self._student_busy = True
+        self.student_action_status.configure(
+            text="正在生成 4380 天成长数据集，请稍候……"
+        )
+
+        def work() -> None:
+            try:
+                engine = legacy.AIStudentEngine()
+                engine.grade_idx = 0
+                engine.simulate_days(4380, chunk=200)
+                vault = legacy.DataVault()
+                vault.root = str(Path(folder))
+                vault.ensure()
+                csv_path = vault.save_csv(engine)
+                trajectory = vault.save_learning_trajectory(engine)
+                days, total = vault.build_all_docs(engine)
+                message = (
+                    f"4380 天数据集已生成：{days}/{total} 份日档案。"
+                    f"\n轨迹：{csv_path}\n学习记录：{trajectory}"
+                )
+            except Exception as exc:
+                message = "4380 天数据集生成失败：" + str(exc)
+            self.root.after(0, lambda: self._finish_classic_simulation(message))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _refresh_plan(self) -> None:
         try:
